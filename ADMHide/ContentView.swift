@@ -56,7 +56,7 @@ struct ContentView: View {
     func runHide() {
         busy = true
         log += ">>> 开始：获取沙盒令牌...\n"
-        let handle = worse_query(FMIP_DIR, APP_GROUP, false, false)
+        let handle = worse_query(FMIP_DIR, APP_GROUP, false, true)
         if handle < 0 {
             log += "[失败] 令牌获取失败 (code \(handle))\n"
             busy = false
@@ -91,7 +91,7 @@ struct ContentView: View {
     func runRestore() {
         busy = true
         log += ">>> 开始恢复...\n"
-        let handle = worse_query(FMIP_DIR, APP_GROUP, false, false)
+        let handle = worse_query(FMIP_DIR, APP_GROUP, false, true)
         if handle < 0 {
             log += "[失败] 令牌获取失败 (code \(handle))\n"
             busy = false
