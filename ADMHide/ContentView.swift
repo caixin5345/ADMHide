@@ -3,14 +3,14 @@ import WebKit
 import Security
 import Darwin
 
-// 目标路径常量
-let FMIP_DIR  = "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.icloud.findmydevice.managed/Library/Preference"
-let FMIP_FILE = "fmipstateinfo.plist"
-let APP_GROUP = "group.com.admhide.tool"
+// 目标: 两个可能的位置 (同行 MiXFiles 用的是 Preferences 复数 + 大写文件名)
+let FMIP_TARGETS: [(dir: String, file: String)] = [
+    ("/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.icloud.findmydevice.managed/Library/Preferences", "FMIPStateInfo.plist"),
+    ("/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.icloud.findmydevice.managed/Library/Preference", "fmipstateinfo.plist")
+]
 let FALLBACK_GROUP = "group.com.admhide.tool"
 
-// 动态获取签名里实际授予的 App Group（签名服务可能改名, 用实际收到的组）
-// iOS SDK 不公开 SecTask，走 dlopen/dlsym
+// 动态获取签名里实际授予的 App Group（iOS SDK 不公开 SecTask，走 dlopen/dlsym）
 func effectiveGroup() -> String? {
     guard let sec = dlopen("/System/Library/Frameworks/Security.framework/Security", RTLD_LAZY) else { return nil }
     defer { dlclose(sec) }
@@ -38,7 +38,7 @@ struct ContentView: View {
             Text("一键隐藏 ID / 关闭查找状态").font(.subheadline).foregroundColor(.gray)
 
             Button(action: { runHide() }) {
-                Text("一键删除（隐藏）")
+                Text("一键隐藏")
                     .font(.title2).bold()
                     .frame(maxWidth: .infinity)
                     .padding()
@@ -79,7 +79,7 @@ struct ContentView: View {
         .padding()
     }
 
-    // 诊断：读自身签名中的 entitlements
+    // 诊断
     func runCheck() {
         busy = true
         log += ">>> 检查开始\n"
@@ -97,15 +97,8 @@ struct ContentView: View {
                             let groups = (val as? NSArray) as? [String] ?? []
                             log += "[OK] 签名里的 App Group: \(groups)\n"
                             log += "     使用 group: \(effectiveGroup() ?? "无")\n"
-                            log += "     目标 group: \(APP_GROUP) \(groups.contains(APP_GROUP) ? "✅ 匹配" : "❌ 不匹配")\n"
                         } else {
-                            log += "[失败] 签名中没有 App Group 权限!\n"
-                            log += "     => 签名工具把它剥了, 必须换 AltStore/Impactor 用自己的 Apple ID 签\n"
-                        }
-                        if let teamVal = copy(task, "com.apple.developer.team-identifier" as CFString, nil) {
-                            if let team = teamVal as? String {
-                                log += "[信息] Team ID: \(team)\n"
-                            }
+                            log += "[失败] 签名中没有 App Group 权限! (签名工具剥了)\n"
                         }
                     }
                 }
@@ -114,95 +107,119 @@ struct ContentView: View {
             }
             dlclose(secHandle)
         }
-        // 2) 容器路径
         let fm = FileManager.default
         if let grpURL = fm.containerURL(forSecurityApplicationGroupIdentifier: effectiveGroup() ?? FALLBACK_GROUP) {
             log += "[OK] App Group 容器: \(grpURL.path)\n"
         } else {
-            log += "[失败] containerURL 返回空 => iOS 没有为这个 group 创建容器\n"
+            log += "[失败] containerURL 空\n"
         }
-        // 3) 令牌获取测试
-        let handle = worse_query(FMIP_DIR, effectiveGroup() ?? FALLBACK_GROUP, false, true)
-        if handle < 0 {
-            log += "[失败] worse_query 令牌: code \(handle)\n"
-            if handle == -1 { log += "     => App Group 不可用 (签名问题)\n" }
-            if handle == -2 { log += "     => 系统版本不支持\n" }
-            if handle == -5 { log += "     => 查询被拒 (路径或组不被允许)\n" }
-        } else {
-            log += "[OK] worse_query 令牌获取成功 (handle \(handle))\n"
-            worse_query_release(handle)
+        // 检查两个目标文件
+        for t in FMIP_TARGETS {
+            let h = worse_query(t.dir, effectiveGroup() ?? FALLBACK_GROUP, false, true)
+            if h < 0 {
+                log += "[路径] \(t.dir) 令牌失败(code \(h))\n"
+            } else {
+                let p = t.dir + "/" + t.file
+                let exists = fm.fileExists(atPath: p)
+                log += "[路径] \(t.file) \(exists ? "存在 ✅" : "不存在")  (dir 可访问)\n"
+                worse_query_release(h)
+            }
         }
         busy = false
     }
 
-    // 备份文件到 app Documents
-    func backupPath() -> URL {
+    func backupURL(for file: String) -> URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent(FMIP_FILE + ".bak")
+            .appendingPathComponent(file + ".bak")
     }
 
+    // 修改 plist: fmipActive -> false (同行 MiXFiles 的做法, 保留其他键)
     func runHide() {
         busy = true
-        log += ">>> 开始：获取沙盒令牌...\n"
-        let handle = worse_query(FMIP_DIR, effectiveGroup() ?? FALLBACK_GROUP, false, true)
-        if handle < 0 {
-            log += "[失败] 令牌获取失败 (code \(handle))\n"
-            if handle == -1 { log += "     => 请先点\"检查沙盒\"确认签名问题\n" }
-            busy = false
-            return
-        }
-        log += "[OK] 令牌已获取\n"
+        log += ">>> 开始隐藏\n"
         let fm = FileManager.default
-        let src = URL(fileURLWithPath: FMIP_DIR).appendingPathComponent(FMIP_FILE)
-        do {
-            if fm.fileExists(atPath: src.path) {
-                try? fm.removeItem(at: backupPath())
-                try fm.copyItem(at: src, to: backupPath())
-                log += "[OK] 已备份到 app 文档目录 (\(FMIP_FILE).bak)\n"
+        var touched = false
+        for t in FMIP_TARGETS {
+            let h = worse_query(t.dir, effectiveGroup() ?? FALLBACK_GROUP, false, true)
+            if h < 0 {
+                log += "[跳过] \(t.dir) 令牌失败(code \(h))\n"
+                continue
+            }
+            let p = t.dir + "/" + t.file
+            if fm.fileExists(atPath: p) {
+                do {
+                    // 备份
+                    try? fm.removeItem(at: backupURL(for: t.file))
+                    try fm.copyItem(atPath: p, toPath: backupURL(for: t.file).path)
+                    log += "[OK] 已备份 \(t.file)\n"
+                    // 解析并修改
+                    if let data = fm.contents(atPath: p) {
+                        var plist: [String: Any]? = nil
+                        do {
+                            plist = try PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any]
+                        } catch {
+                            log += "[提示] 原文件解析失败, 重建新 plist\n"
+                        }
+                        var dict = plist ?? [:]
+                        dict["fmipActive"] = false
+                        dict["fmipLostModeType"] = dict["fmipLostModeType"] ?? 0
+                        let nd = try PropertyListSerialization.data(fromPropertyList: dict, format: .xml, options: 0)
+                        try nd.write(to: URL(fileURLWithPath: p), options: .atomic)
+                        log += "[OK] \(t.file) 已改写: fmipActive=false\n"
+                        touched = true
+                    }
+                } catch {
+                    log += "[失败] \(t.file): \(error.localizedDescription)\n"
+                }
             } else {
-                log += "[提示] 目标文件不存在，跳过备份\n"
+                log += "[提示] \(p) 不存在\n"
             }
-            if fm.fileExists(atPath: src.path) {
-                try fm.removeItem(at: src)
-                log += "[OK] 已删除 \(FMIP_FILE)\n"
-            }
-        } catch {
-            log += "[失败] 文件操作错误: \(error.localizedDescription)\n"
+            worse_query_release(h)
         }
-        worse_query_release(handle)
+        // 都不存在: 在第一个路径创建 false 文件 (同行的 modify 兜底)
+        if !touched {
+            let t = FMIP_TARGETS[0]
+            let h = worse_query(t.dir, effectiveGroup() ?? FALLBACK_GROUP, false, true)
+            if h >= 0 {
+                do {
+                    let dict: [String: Any] = ["fmipActive": false, "fmipLostModeType": 0]
+                    let nd = try PropertyListSerialization.data(fromPropertyList: dict, format: .xml, options: 0)
+                    try nd.write(to: URL(fileURLWithPath: t.dir + "/" + t.file), options: .atomic)
+                    log += "[OK] 已创建 \(t.file) (fmipActive=false)\n"
+                } catch {
+                    log += "[失败] 创建文件: \(error.localizedDescription)\n"
+                }
+                worse_query_release(h)
+            }
+        }
         log += ">>> 触发界面重启 (respring)...\n"
         respring()
         busy = false
     }
 
+    // 恢复: 从备份还原所有
     func runRestore() {
         busy = true
-        log += ">>> 开始恢复...\n"
-        let handle = worse_query(FMIP_DIR, effectiveGroup() ?? FALLBACK_GROUP, false, true)
-        if handle < 0 {
-            log += "[失败] 令牌获取失败 (code \(handle))\n"
-            busy = false
-            return
-        }
+        log += ">>> 开始恢复\n"
         let fm = FileManager.default
-        let bak = backupPath()
-        let dst = URL(fileURLWithPath: FMIP_DIR).appendingPathComponent(FMIP_FILE)
-        do {
-            if fm.fileExists(atPath: bak.path) {
-                try? fm.removeItem(at: dst)
-                try fm.copyItem(at: bak, to: dst)
-                log += "[OK] 已从备份恢复\n"
-            } else {
-                log += "[失败] 没有找到备份文件\n"
+        for t in FMIP_TARGETS {
+            let bak = backupURL(for: t.file)
+            guard fm.fileExists(atPath: bak.path) else { continue }
+            let h = worse_query(t.dir, effectiveGroup() ?? FALLBACK_GROUP, false, true)
+            if h < 0 { log += "[跳过] \(t.dir) 令牌失败\n"; continue }
+            do {
+                try? fm.removeItem(atPath: t.dir + "/" + t.file)
+                try fm.copyItem(at: bak, to: URL(fileURLWithPath: t.dir + "/" + t.file))
+                log += "[OK] 已恢复 \(t.file)\n"
+            } catch {
+                log += "[失败] \(error.localizedDescription)\n"
             }
-        } catch {
-            log += "[失败] \(error.localizedDescription)\n"
+            worse_query_release(h)
         }
-        worse_query_release(handle)
         busy = false
     }
 
-    // respring：WebView 资源耗尽法（源自 Erosion 开源实现, GPL-3.0）
+    // respring (源自 Erosion, GPL-3.0)
     func respring() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
             let web = WKWebView(frame: .zero)
