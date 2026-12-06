@@ -7,6 +7,26 @@ import Darwin
 let FMIP_DIR  = "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.icloud.findmydevice.managed/Library/Preference"
 let FMIP_FILE = "fmipstateinfo.plist"
 let APP_GROUP = "group.com.admhide.tool"
+let FALLBACK_GROUP = "group.com.admhide.tool"
+
+// 动态获取签名里实际授予的 App Group（签名服务可能改名, 用实际收到的组）
+// iOS SDK 不公开 SecTask，走 dlopen/dlsym
+func effectiveGroup() -> String? {
+    guard let sec = dlopen("/System/Library/Frameworks/Security.framework/Security", RTLD_LAZY) else { return nil }
+    defer { dlclose(sec) }
+    typealias CreateFn = @convention(c) (CFAllocator?) -> CFTypeRef?
+    typealias CopyFn = @convention(c) (CFTypeRef?, CFString, UnsafeMutablePointer<Unmanaged<CFError>?>?) -> CFTypeRef?
+    guard let createSym = dlsym(sec, "SecTaskCreateFromSelf"),
+          let copySym = dlsym(sec, "SecTaskCopyValueForEntitlement") else { return nil }
+    let create = unsafeBitCast(createSym, to: CreateFn.self)
+    let copy = unsafeBitCast(copySym, to: CopyFn.self)
+    guard let task = create(nil),
+          let val = copy(task, "com.apple.security.application-groups" as CFString, nil) else { return nil }
+    let groups = (val as? NSArray) as? [String] ?? []
+    guard !groups.isEmpty else { return nil }
+    // 优先使用包含原名的, 否则用第一个
+    return groups.first(where: { $0.contains("admhide") }) ?? groups.first!
+}
 
 struct ContentView: View {
     @State var log: String = "就绪。\n"
@@ -76,6 +96,7 @@ struct ContentView: View {
                         if let val = copy(task, "com.apple.security.application-groups" as CFString, nil) {
                             let groups = (val as? NSArray) as? [String] ?? []
                             log += "[OK] 签名里的 App Group: \(groups)\n"
+                            log += "     使用 group: \(effectiveGroup() ?? "无")\n"
                             log += "     目标 group: \(APP_GROUP) \(groups.contains(APP_GROUP) ? "✅ 匹配" : "❌ 不匹配")\n"
                         } else {
                             log += "[失败] 签名中没有 App Group 权限!\n"
@@ -95,13 +116,13 @@ struct ContentView: View {
         }
         // 2) 容器路径
         let fm = FileManager.default
-        if let grpURL = fm.containerURL(forSecurityApplicationGroupIdentifier: APP_GROUP) {
+        if let grpURL = fm.containerURL(forSecurityApplicationGroupIdentifier: effectiveGroup() ?? FALLBACK_GROUP) {
             log += "[OK] App Group 容器: \(grpURL.path)\n"
         } else {
             log += "[失败] containerURL 返回空 => iOS 没有为这个 group 创建容器\n"
         }
         // 3) 令牌获取测试
-        let handle = worse_query(FMIP_DIR, APP_GROUP, false, true)
+        let handle = worse_query(FMIP_DIR, effectiveGroup() ?? FALLBACK_GROUP, false, true)
         if handle < 0 {
             log += "[失败] worse_query 令牌: code \(handle)\n"
             if handle == -1 { log += "     => App Group 不可用 (签名问题)\n" }
@@ -123,7 +144,7 @@ struct ContentView: View {
     func runHide() {
         busy = true
         log += ">>> 开始：获取沙盒令牌...\n"
-        let handle = worse_query(FMIP_DIR, APP_GROUP, false, true)
+        let handle = worse_query(FMIP_DIR, effectiveGroup() ?? FALLBACK_GROUP, false, true)
         if handle < 0 {
             log += "[失败] 令牌获取失败 (code \(handle))\n"
             if handle == -1 { log += "     => 请先点\"检查沙盒\"确认签名问题\n" }
@@ -157,7 +178,7 @@ struct ContentView: View {
     func runRestore() {
         busy = true
         log += ">>> 开始恢复...\n"
-        let handle = worse_query(FMIP_DIR, APP_GROUP, false, true)
+        let handle = worse_query(FMIP_DIR, effectiveGroup() ?? FALLBACK_GROUP, false, true)
         if handle < 0 {
             log += "[失败] 令牌获取失败 (code \(handle))\n"
             busy = false
