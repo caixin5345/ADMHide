@@ -21,15 +21,16 @@ jobs:
           APPLE_ID_USERNAME: ${{ secrets.APPLE_ID_USERNAME }}
           APPLE_ID_PASSWORD: ${{ secrets.APPLE_ID_PASSWORD }}
           DEVICE_UDID: ${{ secrets.DEVICE_UDID }}
+          FASTLANE_USER: ${{ secrets.APPLE_ID_USERNAME }}
+          FASTLANE_PASSWORD: ${{ secrets.APPLE_ID_PASSWORD }}
         run: |
           set -x
           # 用免费 Apple ID 申请开发证书 (fastlane cert)
-          fastlane cert --username "$APPLE_ID_USERNAME" --password "$APPLE_ID_PASSWORD" --development
+          fastlane cert --development
           # 注册目标设备 UDID 到免费团队
-          fastlane run register_devices --username "$APPLE_ID_USERNAME" --password "$APPLE_ID_PASSWORD" devices:"{'target' => '$DEVICE_UDID'}"
+          fastlane run register_devices devices:"{'target' => '$DEVICE_UDID'}"
           # 生成开发 profile (wildcard 不行, 用显式 App ID)
-          fastlane sigh --username "$APPLE_ID_USERNAME" --password "$APPLE_ID_PASSWORD" \
-            --development --app_identifier com.admhide.tool \
+          fastlane sigh --development --app_identifier com.admhide.tool \
             --filename admhide.mobileprovision
           # 找出证书 ID
           security find-identity -v -p codesigning | tee /tmp/idents.txt
