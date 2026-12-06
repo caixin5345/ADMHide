@@ -1,0 +1,32 @@
+name: build-ipa
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install xcodegen
+        run: brew install xcodegen
+      - name: Generate project
+        run: xcodegen generate
+      - name: Build (ad-hoc signed with entitlements)
+        run: |
+          xcodebuild -project ADMHide.xcodeproj -scheme ADMHide \
+            -sdk iphoneos -configuration Release \
+            -derivedDataPath build \
+            CODE_SIGN_IDENTITY="-" CODE_SIGNING_ALLOWED=YES \
+            build
+      - name: Package IPA
+        run: |
+          APP=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -1)
+          echo "app: $APP"
+          mkdir -p Payload
+          cp -r "$APP" Payload/
+          zip -qry ADMHide.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ADMHide-ipa
+          path: ADMHide.ipa
+          retention-days: 7

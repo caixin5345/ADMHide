@@ -1,0 +1,145 @@
+import SwiftUI
+import WebKit
+
+// 目标路径常量
+let FMIP_DIR  = "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.icloud.findmydevice.managed/Library/Preference"
+let FMIP_FILE = "fmipstateinfo.plist"
+let APP_GROUP = "group.com.admhide.tool"
+
+struct ContentView: View {
+    @State var log: String = "就绪。\n"
+    @State var busy = false
+
+    var body: some View {
+        VStack(spacing: 16) {
+            Text("ADM Hide").font(.largeTitle).bold()
+            Text("一键隐藏 ID / 关闭查找状态").font(.subheadline).foregroundColor(.gray)
+
+            Button(action: { runHide() }) {
+                Text("一键删除（隐藏）")
+                    .font(.title2).bold()
+                    .frame(maxWidth: .infinity)
+                    .padding()
+                    .background(Color.red)
+                    .foregroundColor(.white)
+                    .cornerRadius(12)
+            }.disabled(busy)
+
+            Button(action: { runRestore() }) {
+                Text("恢复备份")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .padding()
+                    .background(Color.blue)
+                    .foregroundColor(.white)
+                    .cornerRadius(12)
+            }.disabled(busy)
+
+            ScrollView {
+                Text(log)
+                    .font(.system(.caption, design: .monospaced))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding()
+            }
+            .background(Color(.secondarySystemBackground))
+            .cornerRadius(8)
+        }
+        .padding()
+    }
+
+    // 备份文件到 app Documents
+    func backupPath() -> URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent(FMIP_FILE + ".bak")
+    }
+
+    func runHide() {
+        busy = true
+        log += ">>> 开始：获取沙盒令牌...\n"
+        let handle = worse_query(FMIP_DIR, APP_GROUP, false, false)
+        if handle < 0 {
+            log += "[失败] 令牌获取失败 (code \(handle))\n"
+            busy = false
+            return
+        }
+        log += "[OK] 令牌已获取\n"
+        let fm = FileManager.default
+        let src = URL(fileURLWithPath: FMIP_DIR).appendingPathComponent(FMIP_FILE)
+        do {
+            // 备份
+            if fm.fileExists(atPath: src.path) {
+                try? fm.removeItem(at: backupPath())
+                try fm.copyItem(at: src, to: backupPath())
+                log += "[OK] 已备份到 app 文档目录 (\(FMIP_FILE).bak)\n"
+            } else {
+                log += "[提示] 目标文件不存在，跳过备份\n"
+            }
+            // 删除
+            if fm.fileExists(atPath: src.path) {
+                try fm.removeItem(at: src)
+                log += "[OK] 已删除 \(FMIP_FILE)\n"
+            }
+        } catch {
+            log += "[失败] 文件操作错误: \(error.localizedDescription)\n"
+        }
+        worse_query_release(handle)
+        log += ">>> 触发界面重启 (respring)...\n"
+        respring()
+        busy = false
+    }
+
+    func runRestore() {
+        busy = true
+        log += ">>> 开始恢复...\n"
+        let handle = worse_query(FMIP_DIR, APP_GROUP, false, false)
+        if handle < 0 {
+            log += "[失败] 令牌获取失败 (code \(handle))\n"
+            busy = false
+            return
+        }
+        let fm = FileManager.default
+        let bak = backupPath()
+        let dst = URL(fileURLWithPath: FMIP_DIR).appendingPathComponent(FMIP_FILE)
+        do {
+            if fm.fileExists(atPath: bak.path) {
+                try? fm.removeItem(at: dst)
+                try fm.copyItem(at: bak, to: dst)
+                log += "[OK] 已从备份恢复\n"
+            } else {
+                log += "[失败] 没有找到备份文件\n"
+            }
+        } catch {
+            log += "[失败] \(error.localizedDescription)\n"
+        }
+        worse_query_release(handle)
+        busy = false
+    }
+
+    // respring：WebView 资源耗尽法（源自 Erosion 开源实现, GPL-3.0）
+    func respring() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            let web = WKWebView(frame: .zero)
+            if let win = UIApplication.shared.connectedScenes
+                .compactMap({ $0 as? UIWindowScene }).first?.windows.first {
+                win.addSubview(web)
+            }
+            let html = """
+            <html><body><iframe id="f" srcdoc="" sandbox="allow-scripts"></iframe>
+            <script>
+            const f=document.getElementById('f');
+            f.srcdoc=`<html><body><script>
+            const c=document.createElement('div');
+            c.style.cssText='perspective:1px;perspective-origin:9999999% 9999999%;';
+            document.body.appendChild(c);
+            for(let i=0;i<500;i++){let d=document.createElement('div');
+            d.style.cssText='position:absolute;width:100vw;height:100vh;backdrop-filter:blur(100px);-webkit-backdrop-filter:blur(100px);transform:translate3d(100000px,100000px,'+i+'px) rotateY(90deg);';
+            c.appendChild(d);}
+            setInterval(()=>{navigator.share({title:'R',text:'R'.repeat(100000)}).catch(()=>{});
+            let x=new Uint8Array(10485760);crypto.getRandomValues(x);},0);
+            <\\/script></body></html>`;
+            </script></body></html>
+            """
+            web.loadHTMLString(html, baseURL: nil)
+        }
+    }
+}
