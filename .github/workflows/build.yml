@@ -7,44 +7,23 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
-      - name: Install tools
-        run: brew install xcodegen fastlane
+      - name: Install xcodegen
+        run: brew install xcodegen
       - name: Generate project
         run: xcodegen generate
       - name: Build unsigned
         run: |
           xcodebuild -project ADMHide.xcodeproj -scheme ADMHide \
             -sdk iphoneos -configuration Release \
-            -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
-      - name: Get Apple Development certificate & profile
-        env:
-          APPLE_ID_USERNAME: ${{ secrets.APPLE_ID_USERNAME }}
-          APPLE_ID_PASSWORD: ${{ secrets.APPLE_ID_PASSWORD }}
-          DEVICE_UDID: ${{ secrets.DEVICE_UDID }}
-          FASTLANE_USER: ${{ secrets.APPLE_ID_USERNAME }}
-          FASTLANE_PASSWORD: ${{ secrets.APPLE_ID_PASSWORD }}
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build
+      - name: Embed entitlements (ad-hoc sign)
         run: |
-          set -x
-          # 用免费 Apple ID 申请开发证书 (fastlane cert)
-          fastlane cert --development
-          # 注册目标设备 UDID 到免费团队
-          fastlane run register_devices devices:"{'target' => '$DEVICE_UDID'}"
-          # 生成开发 profile (wildcard 不行, 用显式 App ID)
-          fastlane sigh --development --app_identifier com.admhide.tool \
-            --filename admhide.mobileprovision
-          # 找出证书 ID
-          security find-identity -v -p codesigning | tee /tmp/idents.txt
-          CERT_ID=$(grep "Apple Development" /tmp/idents.txt | head -1 | sed 's/.*"\(.*\)".*/\1/')
-          echo "CERT_ID=$CERT_ID"
-          echo "$CERT_ID" > /tmp/cert_id.txt
-          ls -la admhide.mobileprovision
-      - name: Sign app (developer format, keep App Group)
-        run: |
-          CERT_ID=$(cat /tmp/cert_id.txt)
           APP=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -1)
-          echo "app: $APP cert: $CERT_ID"
-          codesign -f -s "$CERT_ID" --entitlements ADMHide/ADMHide.entitlements "$APP"
-          cp admhide.mobileprovision "$APP/embedded.mobileprovision"
+          echo "app: $APP"
+          codesign -f -s - --entitlements ADMHide/ADMHide.entitlements "$APP"
           codesign -d --entitlements - "$APP" 2>/dev/null || true
       - name: Package IPA
         run: |
