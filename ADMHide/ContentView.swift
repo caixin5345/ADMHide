@@ -1,6 +1,7 @@
 import SwiftUI
 import WebKit
 import Security
+import Darwin
 
 // 目标路径常量
 let FMIP_DIR  = "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.icloud.findmydevice.managed/Library/Preference"
@@ -62,19 +63,35 @@ struct ContentView: View {
     func runCheck() {
         busy = true
         log += ">>> 检查开始\n"
-        // 1) 签名中的 App Group entitlement
-        if let task = SecTaskCreateFromSelf(nil) {
-            if let groups = SecTaskCopyValueForEntitlement(task, "com.apple.security.application-groups" as CFString, nil) as? [String] {
-                log += "[OK] 签名里的 App Group: \(groups)\n"
-                log += "     目标 group: \(APP_GROUP) \(groups.contains(APP_GROUP) ? "✅ 匹配" : "❌ 不匹配")\n"
+        // 1) 签名中的 App Group entitlement（iOS SDK 不公开 SecTask，走 dlsym）
+        let sec = dlopen("/System/Library/Frameworks/Security.framework/Security", RTLD_LAZY)
+        if let secHandle = sec {
+            typealias CreateFn = @convention(c) (CFAllocator?) -> CFTypeRef?
+            typealias CopyFn = @convention(c) (CFTypeRef?, CFString, UnsafeMutablePointer<Unmanaged<CFError>?>?) -> CFTypeRef?
+            if let createSym = dlsym(secHandle, "SecTaskCreateFromSelf") {
+                let create = unsafeBitCast(createSym, to: CreateFn.self)
+                if let task = create(nil) {
+                    if let copySym = dlsym(secHandle, "SecTaskCopyValueForEntitlement") {
+                        let copy = unsafeBitCast(copySym, to: CopyFn.self)
+                        if let val = copy(task, "com.apple.security.application-groups" as CFString, nil) {
+                            let groups = (val as? NSArray) as? [String] ?? []
+                            log += "[OK] 签名里的 App Group: \(groups)\n"
+                            log += "     目标 group: \(APP_GROUP) \(groups.contains(APP_GROUP) ? "✅ 匹配" : "❌ 不匹配")\n"
+                        } else {
+                            log += "[失败] 签名中没有 App Group 权限!\n"
+                            log += "     => 签名工具把它剥了, 必须换 AltStore/Impactor 用自己的 Apple ID 签\n"
+                        }
+                        if let teamVal = copy(task, "com.apple.developer.team-identifier" as CFString, nil) {
+                            if let team = teamVal as? String {
+                                log += "[信息] Team ID: \(team)\n"
+                            }
+                        }
+                    }
+                }
             } else {
-                log += "[失败] 签名中没有 App Group 权限!\n"
-                log += "     => 签名工具把它剥了, 必须换 AltStore/Impactor 用自己的 Apple ID 签\n"
+                log += "[信息] 此系统无 SecTask 符号，跳过签名检查\n"
             }
-            // team id
-            if let team = SecTaskCopyValueForEntitlement(task, "com.apple.developer.team-identifier" as CFString, nil) as? String {
-                log += "[信息] Team ID: \(team)\n"
-            }
+            dlclose(secHandle)
         }
         // 2) 容器路径
         let fm = FileManager.default
