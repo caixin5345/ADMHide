@@ -1,5 +1,6 @@
 import SwiftUI
 import WebKit
+import Security
 
 // 目标路径常量
 let FMIP_DIR  = "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.icloud.findmydevice.managed/Library/Preference"
@@ -11,7 +12,7 @@ struct ContentView: View {
     @State var busy = false
 
     var body: some View {
-        VStack(spacing: 16) {
+        VStack(spacing: 12) {
             Text("ADM Hide").font(.largeTitle).bold()
             Text("一键隐藏 ID / 关闭查找状态").font(.subheadline).foregroundColor(.gray)
 
@@ -21,6 +22,16 @@ struct ContentView: View {
                     .frame(maxWidth: .infinity)
                     .padding()
                     .background(Color.red)
+                    .foregroundColor(.white)
+                    .cornerRadius(12)
+            }.disabled(busy)
+
+            Button(action: { runCheck() }) {
+                Text("检查沙盒")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .padding()
+                    .background(Color.orange)
                     .foregroundColor(.white)
                     .cornerRadius(12)
             }.disabled(busy)
@@ -47,6 +58,45 @@ struct ContentView: View {
         .padding()
     }
 
+    // 诊断：读自身签名中的 entitlements
+    func runCheck() {
+        busy = true
+        log += ">>> 检查开始\n"
+        // 1) 签名中的 App Group entitlement
+        if let task = SecTaskCreateFromSelf(nil) {
+            if let groups = SecTaskCopyValueForEntitlement(task, "com.apple.security.application-groups" as CFString, nil) as? [String] {
+                log += "[OK] 签名里的 App Group: \(groups)\n"
+                log += "     目标 group: \(APP_GROUP) \(groups.contains(APP_GROUP) ? "✅ 匹配" : "❌ 不匹配")\n"
+            } else {
+                log += "[失败] 签名中没有 App Group 权限!\n"
+                log += "     => 签名工具把它剥了, 必须换 AltStore/Impactor 用自己的 Apple ID 签\n"
+            }
+            // team id
+            if let team = SecTaskCopyValueForEntitlement(task, "com.apple.developer.team-identifier" as CFString, nil) as? String {
+                log += "[信息] Team ID: \(team)\n"
+            }
+        }
+        // 2) 容器路径
+        let fm = FileManager.default
+        if let grpURL = fm.containerURL(forSecurityApplicationGroupIdentifier: APP_GROUP) {
+            log += "[OK] App Group 容器: \(grpURL.path)\n"
+        } else {
+            log += "[失败] containerURL 返回空 => iOS 没有为这个 group 创建容器\n"
+        }
+        // 3) 令牌获取测试
+        let handle = worse_query(FMIP_DIR, APP_GROUP, false, true)
+        if handle < 0 {
+            log += "[失败] worse_query 令牌: code \(handle)\n"
+            if handle == -1 { log += "     => App Group 不可用 (签名问题)\n" }
+            if handle == -2 { log += "     => 系统版本不支持\n" }
+            if handle == -5 { log += "     => 查询被拒 (路径或组不被允许)\n" }
+        } else {
+            log += "[OK] worse_query 令牌获取成功 (handle \(handle))\n"
+            worse_query_release(handle)
+        }
+        busy = false
+    }
+
     // 备份文件到 app Documents
     func backupPath() -> URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -59,6 +109,7 @@ struct ContentView: View {
         let handle = worse_query(FMIP_DIR, APP_GROUP, false, true)
         if handle < 0 {
             log += "[失败] 令牌获取失败 (code \(handle))\n"
+            if handle == -1 { log += "     => 请先点\"检查沙盒\"确认签名问题\n" }
             busy = false
             return
         }
@@ -66,7 +117,6 @@ struct ContentView: View {
         let fm = FileManager.default
         let src = URL(fileURLWithPath: FMIP_DIR).appendingPathComponent(FMIP_FILE)
         do {
-            // 备份
             if fm.fileExists(atPath: src.path) {
                 try? fm.removeItem(at: backupPath())
                 try fm.copyItem(at: src, to: backupPath())
@@ -74,7 +124,6 @@ struct ContentView: View {
             } else {
                 log += "[提示] 目标文件不存在，跳过备份\n"
             }
-            // 删除
             if fm.fileExists(atPath: src.path) {
                 try fm.removeItem(at: src)
                 log += "[OK] 已删除 \(FMIP_FILE)\n"
