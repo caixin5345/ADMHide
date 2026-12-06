@@ -2,14 +2,11 @@ name: ADMHide
 options:
   bundleIdPrefix: com.admhide
   deploymentTarget:
-    iOS: "26.0"
+    iOS: "18.0"
 settings:
   base:
     CODE_SIGN_ENTITLEMENTS: ADMHide/ADMHide.entitlements
     SWIFT_OBJC_BRIDGING_HEADER: ADMHide/ADMHide-Bridging-Header.h
-    CODE_SIGN_IDENTITY: "-"
-    CODE_SIGNING_REQUIRED: "YES"
-    CODE_SIGNING_ALLOWED: "YES"
     DEVELOPMENT_TEAM: ""
 targets:
   ADMHide:
